@@ -22,7 +22,7 @@ import { registerAttachmentTools } from "./attachment-tools.js";
 import { SUPPORTED_ATTACHMENT_EXTENSIONS } from "./attachment-path.js";
 import { UploadRegistry } from "./uploads.js";
 import { BUILT_IN_TOOL_NAMES, guardedVault } from "./plugins.js";
-import { applyReadScope, isReadable, parseReadFolders } from "./read-scope.js";
+import { isReadable, parseReadFolders, visibleWriteRules } from "./read-scope.js";
 import { parseWriteFolders } from "./write-scope.js";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
@@ -110,8 +110,8 @@ describe("READ_FOLDERS: no tool tells a client about a hidden file", () => {
             await symlink("../Private/zzshot.png", join(root, "Public/alias.png"));
         }
         const readFolders = scoped ? parseReadFolders(read) : null;
-        const writeFolders = applyReadScope(parseWriteFolders(write), readFolders);
-        const vault = readScopedVault(new LocalVault(root, { refuseSymlinkWrites: writeFolders !== null, hideSymlinks: readFolders !== null }), readFolders);
+        const writeFolders = visibleWriteRules(parseWriteFolders(write), readFolders);
+        const vault = readScopedVault(new LocalVault(root, { refuseSymlinkWrites: writeFolders !== null || readFolders !== null, hideSymlinks: readFolders !== null, isReadable: (p) => isReadable(p, readFolders) }), readFolders);
         const index = new SearchIndex(undefined, undefined, (p) => isReadable(p, readFolders));
         for (const { path, mtime } of await vault.listNotesWithMtime()) index.update(path, (await vault.readNote(path))!, mtime);
         index.replaceAttachments(await vault.listAttachments!());
@@ -201,6 +201,39 @@ describe("READ_FOLDERS: no tool tells a client about a hidden file", () => {
             return out;
         };
         assert.deepEqual(await answers(true), await answers(false));
+    });
+
+    it("listing a hidden folder never reaches the backend, so its size can't show in the timing", async () => {
+        const listed: (string | undefined)[] = [];
+        const backend = {
+            listNotes: async (folder?: string) => { listed.push(folder); return []; },
+            listNotesWithMtime: async (folder?: string) => { listed.push(folder); return []; },
+        } as any;
+        const vault = readScopedVault(backend, parseReadFolders("/,Private:none,Vault:none,Vault/Shown"));
+        for (const folder of ["Private", "Private/", "private", "Private/deep", "Private/missing", "./Private", "x/../Private"]) {
+            assert.deepEqual([await vault.listNotes(folder), await vault.listNotesWithMtime(folder)], [[], []]);
+        }
+        assert.deepEqual(listed, []);
+        // Hidden itself, but with a visible folder in it.
+        await vault.listNotes("Vault");
+        assert.deepEqual(listed, ["Vault"]);
+    });
+
+    it("a write through a symlink in a visible folder is answered like one to a hidden path", async () => {
+        const w = await world(CONFIGS[0], true);
+        for (const path of ["Public/alias.md", "Public/link/secret.md"]) {
+            assert.equal(await w.call("write_note", { path, content: "x" }), `threw Write access denied: '${path}' is not in a writable folder.`);
+        }
+    });
+
+    it("the index refuses hidden paths itself, whoever hands them over", () => {
+        const scope = parseReadFolders("/,Private:none");
+        const index = new SearchIndex(undefined, undefined, (p) => isReadable(p, scope));
+        index.update("Private/secret.md", "alpha [[a]]", 1);
+        index.updateAttachment("Private/zzshot.png", 4, 1);
+        assert.deepEqual([index.listPaths(), index.listAttachments(), index.getBacklinks("a.md")], [[], [], []]);
+        index.replaceAttachments([{ path: "Private/zzshot.png", size: 4, mtime: 1 } as any, { path: "Public/pic.png", size: 4, mtime: 1 } as any]);
+        assert.deepEqual(index.listAttachments().map((a) => a.path), ["Public/pic.png"]);
     });
 
     it("a hidden folder's metadata from an earlier run is dropped, also from the file on disk", async () => {

@@ -4,7 +4,7 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, mkdir, writeFile, unlink, readFile } from "fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, unlink, readFile, symlink } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawn, type ChildProcess } from "child_process";
@@ -799,7 +799,6 @@ describe("E2E: WRITE_FOLDERS permissions", () => {
     });
 
     it("refuses writes through a symlink while WRITE_FOLDERS is set", async () => {
-        const { symlink } = await import("fs/promises");
         await mkdir(join(vaultDir, "Raw"), { recursive: true });
         await mkdir(join(vaultDir, "MCP"), { recursive: true });
         await writeFile(join(vaultDir, "Raw/linked.md"), "original");
@@ -1334,6 +1333,17 @@ describe("E2E: READ_FOLDERS", () => {
         assert.match(await readFile(join(vaultDir, "Vaulted/hush.md"), "utf-8"), /persimmon/);
         const listed = await mcpCall("tools/list", {});
         assert.doesNotMatch(JSON.stringify(listed), /vaulted/i);
+    });
+
+    it("warns when a readable folder is itself a symlink", async () => {
+        await stopServer();
+        await symlink("Vaulted", join(vaultDir, "Linked"));
+        try {
+            await startServer({ VAULT_PATH: vaultDir, VAULT_NAME: "TestVault", READ_FOLDERS: "/,Linked" });
+            assert.match(serverLogs, /READ_FOLDERS: 'Linked' is reached through a symlink, so nothing in it is shown/);
+        } finally {
+            await rm(join(vaultDir, "Linked"), { force: true });
+        }
     });
 
     it("refuses to start on a configuration that can't be meant", async () => {
